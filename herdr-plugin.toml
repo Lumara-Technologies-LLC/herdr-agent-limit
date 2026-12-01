@@ -1,0 +1,82 @@
+# Herdr Agent Limit plugin manifest.
+
+id = "lumara.agent-limit"
+name = "Agent Limit"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Cap how many AI coding agents can run concurrently in Herdr"
+platforms = ["macos", "linux"]
+
+[[startup]]
+platforms = ["macos", "linux"]
+command = ["python3", "bin/agent_limit.py", "event", "startup"]
+
+[[events]]
+on = "pane.agent_detected"
+platforms = ["macos", "linux"]
+command = ["python3", "bin/agent_limit.py", "event", "pane.agent_detected"]
+
+[[events]]
+on = "pane.agent_status_changed"
+platforms = ["macos", "linux"]
+command = ["python3", "bin/agent_limit.py", "event", "pane.agent_status_changed"]
+
+[[events]]
+on = "pane.closed"
+platforms = ["macos", "linux"]
+command = ["python3", "bin/agent_limit.py", "event", "pane.closed"]
+
+[[events]]
+on = "pane.exited"
+platforms = ["macos", "linux"]
+command = ["python3", "bin/agent_limit.py", "event", "pane.exited"]
+
+[[events]]
+on = "workspace.closed"
+platforms = ["macos", "linux"]
+command = ["python3", "bin/agent_limit.py", "event", "workspace.closed"]
+
+[[panes]]
+id = "manager"
+title = "Agent Limit"
+description = "Configure max concurrent agents and jump to running agents"
+placement = "popup"
+width = 70
+height = 22
+platforms = ["macos", "linux"]
+command = ["python3", "bin/agent_limit.py", "tui"]
+
+[[actions]]
+id = "manager"
+title = "Agent Limit: Open Manager"
+description = "Open the popup UI to adjust the concurrent agent limit and view active agents"
+contexts = ["global"]
+command = ["python3", "bin/agent_limit.py", "open-manager"]
+
+[[actions]]
+id = "toggle"
+title = "Agent Limit: Toggle On/Off"
+description = "Enable or pause the concurrent agent limit"
+contexts = ["global"]
+command = ["python3", "bin/agent_limit.py", "toggle"]
+
+[[actions]]
+id = "increase"
+title = "Agent Limit: Increase (+1)"
+description = "Increase the concurrent agent limit by 1"
+contexts = ["global"]
+command = ["python3", "bin/agent_limit.py", "adjust", "+1"]
+
+[[actions]]
+id = "decrease"
+title = "Agent Limit: Decrease (-1)"
+description = "Decrease the concurrent agent limit by 1"
+contexts = ["global"]
+command = ["python3", "bin/agent_limit.py", "adjust", "-1"]
+
+[[actions]]
+id = "status"
+title = "Agent Limit: Show Status"
+description = "Show a notification with the current agent count and limit"
+contexts = ["global"]
+command = ["python3", "bin/agent_limit.py", "notify-status"]
