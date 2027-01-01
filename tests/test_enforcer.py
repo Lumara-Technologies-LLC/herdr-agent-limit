@@ -798,6 +798,144 @@ class EnforcerTests(unittest.TestCase):
         self.assertEqual(data["counted"], 1)
         self.assertEqual(list(fresh_dir.iterdir()), [])
 
+    def test_startup_seeds_and_exempts_restored_child_subagents(self) -> None:
+        parent_code = textwrap.dedent(
+            """
+            import subprocess, sys, time
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            print(child.pid, flush=True)
+            try:
+                child.wait(timeout=30)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+            """
+        )
+        parent = subprocess.Popen(
+            [sys.executable, "-c", parent_code],
+            stdout=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        child_pid = 0
+        try:
+            assert parent.stdout is not None
+            child_pid = int(parent.stdout.readline().strip())
+            self.assertGreater(child_pid, 1)
+
+            save_config(
+                LimitConfig(
+                    enabled=True,
+                    max_agents=1,
+                    count_mode="open",
+                    enforce_mode="stop",
+                    exempt_child_subagents=True,
+                )
+            )
+            self.client.agents = [
+                {"pane_id": "w1:p1", "workspace_id": "w1", "agent": "claude", "agent_status": "working"},
+                {"pane_id": "w1:p2", "workspace_id": "w1", "agent": "agy", "agent_status": "working"},
+            ]
+            self.client.process_infos["w1:p1"] = {
+                "pane_id": "w1:p1",
+                "shell_pid": 999990,
+                "foreground_processes": [{"pid": parent.pid, "name": "claude"}],
+            }
+            self.client.process_infos["w1:p2"] = {
+                "pane_id": "w1:p2",
+                "shell_pid": 999991,
+                "foreground_processes": [{"pid": child_pid, "name": "agy"}],
+            }
+            res = handle_event("startup", {}, client=self.client)
+            self.assertEqual(res["action"], "seeded")
+            self.assertEqual(res["count"], 1)
+            known = load_state()["known_panes"]
+            self.assertFalse(known["w1:p1"]["is_child"])
+            self.assertTrue(known["w1:p2"]["is_child"])
+            self.assertEqual(known["w1:p2"]["parent_pane_id"], "w1:p1")
+            self.assertEqual(tabbar_path().read_text(encoding="utf-8").strip(), "Agents 1/1 FULL")
+        finally:
+            if child_pid > 1:
+                try:
+                    os.kill(child_pid, 9)
+                except OSError:
+                    pass
+            if parent.stdout is not None:
+                parent.stdout.close()
+            if parent.poll() is None:
+                parent.kill()
+                parent.wait(timeout=2)
+
+    def test_untracked_non_self_parent_pane_id_exempts_subagent(self) -> None:
+        known: dict[str, Any] = {}
+        # Unknown parent_pane_id in event_payload is still child evidence
+        child, parent = is_child_subagent(
+            {"pane_id": "w1:p5", "parent_pane_id": "w1:p_unseen"},
+            None,
+            known,
+            {},
+        )
+        self.assertTrue(child)
+        self.assertEqual(parent, "w1:p_unseen")
+
+        # Unknown parent_pane_id in agent_info (even when event_payload points to self)
+        child2, parent2 = is_child_subagent(
+            {"pane_id": "w1:p5", "parent_pane_id": "w1:p5"},
+            None,
+            known,
+            {},
+            agent_info={"pane_id": "w1:p5", "parent_pane_id": "w1:p_other"},
+        )
+        self.assertTrue(child2)
+        self.assertEqual(parent2, "w1:p_other")
+
+        # Self-reference alone must NOT exempt the pane
+        child3, parent3 = is_child_subagent(
+            {"pane_id": "w1:p5", "parent_pane_id": "w1:p5"},
+            None,
+            known,
+            {},
+        )
+        self.assertFalse(child3)
+        self.assertIsNone(parent3)
+
+    def test_per_agent_precedence_over_global_limit(self) -> None:
+        save_config(
+            LimitConfig(
+                enabled=True,
+                max_agents=1,
+                count_mode="open",
+                enforce_mode="stop",
+                per_agent_max={"agy": 1},
+            )
+        )
+        self.client.agents = [
+            {"pane_id": "w1:p1", "workspace_id": "w1", "agent": "agy", "agent_status": "idle"},
+        ]
+        handle_event("startup", {}, client=self.client)
+
+        self.client.agents.append(
+            {"pane_id": "w1:p2", "workspace_id": "w1", "agent": "agy", "agent_status": "idle"}
+        )
+        self.client.process_infos["w1:p2"] = {
+            "pane_id": "w1:p2",
+            "shell_pid": 999999,
+            "foreground_process_group_id": None,
+            "tty": None,
+            "foreground_processes": [],
+        }
+        res = handle_event(
+            "pane.agent_detected",
+            {"pane_id": "w1:p2", "agent": "agy", "released": False},
+            client=self.client,
+        )
+        self.assertEqual(res["action"], "stopped")
+        self.assertEqual(res["scope"], "per_agent")
+        self.assertEqual(res["agent"], "agy")
+        self.assertEqual(res["count"], 1)
+        self.assertEqual(res["max_agents"], 1)
+        self.assertIn("Per-agent limit reached for Antigravity (1/1)", self.client.notifications[0][0])
+
 
 if __name__ == "__main__":
     unittest.main()

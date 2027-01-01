@@ -95,7 +95,8 @@ CLI helpers (from the plugin directory):
 
 - `python3 bin/agent_limit.py status`: print read-only status summary and agent table
 - `python3 bin/agent_limit.py status --json`: print structured JSON status output
-- `python3 bin/agent_limit.py set --per-agent agy=2 --per-agent grok=1`: configure per-agent caps (pass `0` to remove)
+- `python3 bin/agent_limit.py set --max 3 --count-mode open --enforce-mode stop --enabled on --per-agent agy=2 --per-agent grok=1`: configure plugin settings (any flag optional; `--per-agent` repeatable, `0` removes)
+- `python3 bin/agent_limit.py badge --live`: print the compact tab-bar badge queried live from Herdr
 
 ## Configuration
 
@@ -124,7 +125,7 @@ Stored in Herdr's plugin config directory (`herdr plugin config-dir lumara.agent
 | `notify` | `true` | Send Herdr notifications when blocking or warning |
 | `show_pane_notice` | `true` | Write an inline notice directly to the blocked pane TTY |
 | `exempt_agents` | `[]` | List of agent kind names (aliases normalized, e.g. `["hermes"]` or `["antigravity-cli"]`) excluded from counting and blocking |
-| `exempt_child_subagents` | `true` | Exempt subagents detected via explicit metadata (`parent_pane_id`, `is_subagent`, `subagent`, `parent_session_id`) or direct PID ancestry from a known agent pane |
+| `exempt_child_subagents` | `true` | Exempt subagents detected via explicit metadata (`parent_pane_id`, `is_subagent`, `subagent`, `subagent_type`, `parent_session_id`) or direct PID ancestry from a known agent pane |
 | `per_agent_max` | `{}` | Optional map of agent kind to max count (e.g. `{"agy": 2, "grok": 1}`); `0` means unlimited for that agent. Enforced even when `max_agents` is `0` |
 
 ### Agent Normalization

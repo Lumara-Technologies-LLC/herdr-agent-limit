@@ -184,25 +184,21 @@ def _check_explicit_subagent_metadata(
     pane_id: str,
 ) -> tuple[bool, str | None]:
     sources = [s for s in (event_payload, agent_info) if isinstance(s, dict)]
-    parent_pane_id: str | None = None
     for src in sources:
         raw_parent = src.get("parent_pane_id")
-        if isinstance(raw_parent, str) and raw_parent.strip():
-            cand = raw_parent.strip()
-            if cand != pane_id:
-                parent_pane_id = cand
-                if cand in known_panes:
-                    return True, cand
-                break
+        if raw_parent is not None and not isinstance(raw_parent, bool):
+            cand = str(raw_parent).strip()
+            if cand and cand != pane_id:
+                return True, cand
 
     for src in sources:
         if src.get("is_subagent") is True or src.get("subagent") is True:
-            return True, parent_pane_id or "metadata"
+            return True, "metadata"
 
     for src in sources:
         sub_type = src.get("subagent_type")
         if isinstance(sub_type, str) and sub_type.strip():
-            return True, parent_pane_id or f"subagent:{sub_type.strip()}"
+            return True, f"subagent:{sub_type.strip()}"
 
     for src in sources:
         parent_session = src.get("parent_session_id")
@@ -351,14 +347,6 @@ def check_limits(
 ) -> dict[str, Any] | None:
     norm_kind = agent_kind(event_agent_info)
     other_counted = [a for a in other_agents if matches_count_mode(a, cfg, state)]
-    if cfg.max_agents > 0 and len(other_counted) >= cfg.max_agents:
-        return {
-            "scope": "global",
-            "limit": cfg.max_agents,
-            "count": len(other_counted),
-            "agent": norm_kind,
-            "offenders": other_counted,
-        }
     agent_cap = int((cfg.per_agent_max or {}).get(norm_kind, 0))
     if agent_cap > 0:
         other_same = [a for a in other_counted if agent_kind(a) == norm_kind]
@@ -370,6 +358,14 @@ def check_limits(
                 "agent": norm_kind,
                 "offenders": other_same,
             }
+    if cfg.max_agents > 0 and len(other_counted) >= cfg.max_agents:
+        return {
+            "scope": "global",
+            "limit": cfg.max_agents,
+            "count": len(other_counted),
+            "agent": norm_kind,
+            "offenders": other_counted,
+        }
     return None
 
 
@@ -1015,8 +1011,6 @@ def handle_event(event_name: str, payload: dict[str, Any], client: HerdrClient |
                     if not isinstance(entry, dict):
                         continue
                     fg_pids = entry.get("pids") or []
-                    if not fg_pids:
-                        continue
                     proc_info = {
                         "shell_pid": entry.get("shell_pid"),
                         "foreground_processes": [{"pid": p, "name": ""} for p in fg_pids],
@@ -1041,7 +1035,7 @@ def handle_event(event_name: str, payload: dict[str, Any], client: HerdrClient |
                             now,
                             status=entry.get("last_status"),
                             since=entry.get("status_since"),
-                            proc_info=proc_info,
+                            proc_info=proc_info if fg_pids else None,
                             is_child=True,
                             parent_pane_id=parent_id,
                             session_id=entry.get("session_id"),
