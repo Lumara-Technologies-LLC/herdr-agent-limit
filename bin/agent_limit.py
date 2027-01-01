@@ -137,7 +137,7 @@ def cmd_set(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     client = HerdrClient()
-    cfg = load_config()
+    cfg = load_config(persist_default=False)
     state = load_state()
     try:
         payload = build_status_payload(client, cfg=cfg, state=state)

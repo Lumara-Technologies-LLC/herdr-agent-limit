@@ -765,6 +765,10 @@ def _enforce_open_detection(
         or is_exempt(event_agent_info, cfg)
     ):
         if pane_id:
+            early_proc_info: dict[str, Any] = {}
+            if not already_known and cfg.exempt_child_subagents:
+                with contextlib.suppress(HerdrError):
+                    early_proc_info = client.pane_process_info(pane_id)
             _upsert_known_pane(
                 state,
                 pane_id,
@@ -772,6 +776,7 @@ def _enforce_open_detection(
                 now,
                 status=status,
                 since=since,
+                proc_info=early_proc_info,
                 session_id=session_id,
                 preserve_status_since=already_known,
             )
@@ -1108,7 +1113,12 @@ def handle_event(event_name: str, payload: dict[str, Any], client: HerdrClient |
                 (a for a in live_agents if str(a.get("pane_id")) == pane_id),
                 {"pane_id": pane_id, "agent": detected_agent, "agent_status": new_status},
             )
+            active_proc_info: dict[str, Any] | None = None
             if pane_id and pane_id not in state["known_panes"]:
+                if cfg.exempt_child_subagents:
+                    active_proc_info = {}
+                    with contextlib.suppress(HerdrError):
+                        active_proc_info = client.pane_process_info(pane_id)
                 _upsert_known_pane(
                     state,
                     pane_id,
@@ -1116,6 +1126,7 @@ def handle_event(event_name: str, payload: dict[str, Any], client: HerdrClient |
                     now,
                     status=new_status,
                     since=event_since if event_since is not None else event_agent_info.get("since"),
+                    proc_info=active_proc_info,
                     session_id=session_id or _extract_session_id(event_agent_info),
                     preserve_status_since=False,
                 )
@@ -1133,9 +1144,12 @@ def handle_event(event_name: str, payload: dict[str, Any], client: HerdrClient |
             if cfg.exempt_child_subagents:
                 child_already, parent_already = is_pane_child(event_agent_info, state)
                 if not child_already:
-                    proc_info: dict[str, Any] = {}
-                    with contextlib.suppress(HerdrError):
-                        proc_info = client.pane_process_info(pane_id)
+                    if active_proc_info is None:
+                        proc_info = {}
+                        with contextlib.suppress(HerdrError):
+                            proc_info = client.pane_process_info(pane_id)
+                    else:
+                        proc_info = active_proc_info
                     ppid_map = _snapshot_ppid_map() if _extract_fg_pids(proc_info) else {}
                     child_already, parent_already = is_child_subagent(
                         payload,

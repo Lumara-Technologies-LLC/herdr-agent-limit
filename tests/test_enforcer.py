@@ -724,6 +724,80 @@ class EnforcerTests(unittest.TestCase):
         )
         self.assertEqual(load_config().per_agent_max, {"agy": 1})
 
+    def test_early_allow_and_exempt_active_capture_parent_pids(self) -> None:
+        # Early-allow branch in open detection (paused / disabled) still records parent PIDs
+        save_config(LimitConfig(enabled=False, max_agents=1, count_mode="open", exempt_child_subagents=True))
+        self.client.agents = [
+            {"pane_id": "w1:p1", "workspace_id": "w1", "agent": "claude", "agent_status": "working"},
+        ]
+        self.client.process_infos["w1:p1"] = {
+            "pane_id": "w1:p1",
+            "shell_pid": 888001,
+            "foreground_processes": [{"pid": 888101, "name": "claude"}],
+        }
+        res_paused = handle_event(
+            "pane.agent_detected",
+            {"pane_id": "w1:p1", "agent": "claude", "released": False},
+            client=self.client,
+        )
+        self.assertEqual(res_paused["action"], "allowed")
+        entry_paused = load_state()["known_panes"]["w1:p1"]
+        self.assertEqual(entry_paused["shell_pid"], 888001)
+        self.assertEqual(entry_paused["pids"], [888101])
+
+        # Exempt agent in active mode still records parent PIDs on status change
+        save_config(
+            LimitConfig(
+                enabled=True,
+                max_agents=1,
+                count_mode="active",
+                exempt_agents=["hermes"],
+                exempt_child_subagents=True,
+            )
+        )
+        self.client.agents.append(
+            {"pane_id": "w1:p2", "workspace_id": "w1", "agent": "hermes", "agent_status": "working"}
+        )
+        self.client.process_infos["w1:p2"] = {
+            "pane_id": "w1:p2",
+            "shell_pid": 888002,
+            "foreground_processes": [{"pid": 888102, "name": "hermes"}],
+        }
+        res_exempt = handle_event(
+            "pane.agent_status_changed",
+            {"pane_id": "w1:p2", "agent": "hermes", "agent_status": "working"},
+            client=self.client,
+        )
+        self.assertEqual(res_exempt["action"], "allowed")
+        entry_exempt = load_state()["known_panes"]["w1:p2"]
+        self.assertEqual(entry_exempt["shell_pid"], 888002)
+        self.assertEqual(entry_exempt["pids"], [888102])
+
+    def test_status_json_zero_write_before_first_startup(self) -> None:
+        fresh_dir = Path(self._tmp.name) / "fresh_config"
+        fresh_dir.mkdir()
+        fake_herdr = _write_fake_herdr(
+            Path(self._tmp.name),
+            [{"pane_id": "w1:p1", "workspace_id": "w1", "agent": "agy", "agent_status": "idle"}],
+            [{"workspace_id": "w1", "label": "main"}],
+        )
+        env = dict(os.environ)
+        env["HERDR_BIN_PATH"] = str(fake_herdr)
+        env["HERDR_AGENT_LIMIT_CONFIG_DIR"] = str(fresh_dir)
+        env["HERDR_AGENT_LIMIT_STATE_DIR"] = str(fresh_dir)
+
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "bin" / "agent_limit.py"), "status", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["version"], __version__)
+        self.assertEqual(data["counted"], 1)
+        self.assertEqual(list(fresh_dir.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

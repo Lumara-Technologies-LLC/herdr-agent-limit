@@ -134,12 +134,13 @@ def state_lock() -> Iterator[None]:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
-def load_config() -> LimitConfig:
+def load_config(persist_default: bool = True) -> LimitConfig:
     path = config_path()
     if not path.exists():
         cfg = LimitConfig()
-        with contextlib.suppress(OSError):
-            save_config(cfg)
+        if persist_default:
+            with contextlib.suppress(OSError):
+                save_config(cfg)
         return cfg
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
