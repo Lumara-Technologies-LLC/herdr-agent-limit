@@ -1009,6 +1009,44 @@ def handle_event(event_name: str, payload: dict[str, Any], client: HerdrClient |
                 client=client,
                 capture_proc_info=cfg.exempt_child_subagents,
             )
+            if cfg.exempt_child_subagents:
+                ppid_map = _snapshot_ppid_map()
+                for pane_id, entry in list(state["known_panes"].items()):
+                    if not isinstance(entry, dict):
+                        continue
+                    fg_pids = entry.get("pids") or []
+                    if not fg_pids:
+                        continue
+                    proc_info = {
+                        "shell_pid": entry.get("shell_pid"),
+                        "foreground_processes": [{"pid": p, "name": ""} for p in fg_pids],
+                    }
+                    agent_info = next(
+                        (a for a in live_agents if str(a.get("pane_id")) == pane_id),
+                        {"pane_id": pane_id, "agent": entry.get("raw_agent") or entry.get("agent")},
+                    )
+                    child_flag, parent_id = is_child_subagent(
+                        None,
+                        proc_info,
+                        state["known_panes"],
+                        ppid_map,
+                        agent_info=agent_info,
+                        pane_id=pane_id,
+                    )
+                    if child_flag:
+                        _upsert_known_pane(
+                            state,
+                            pane_id,
+                            str(entry.get("raw_agent") or entry.get("agent") or "agent"),
+                            now,
+                            status=entry.get("last_status"),
+                            since=entry.get("status_since"),
+                            proc_info=proc_info,
+                            is_child=True,
+                            parent_pane_id=parent_id,
+                            session_id=entry.get("session_id"),
+                            preserve_status_since=True,
+                        )
             save_state(state)
             counted = len(count_matching_agents(live_agents, cfg, state))
             write_tabbar_badge(cfg, counted)
