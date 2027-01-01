@@ -7,9 +7,12 @@ Zero external dependencies (Python 3.9+ standard library only) and zero shell co
 ## Features
 
 - **Configurable WIP limit (`max_agents`)**: defaults to `3` concurrent open agents (`0` = unlimited).
+- **Optional per-agent caps (`per_agent_max`)**: limit specific agents independently of `max_agents` (including when `max_agents` is `0`), with alias normalization so `antigravity-cli` matches `agy` and `grok-cli` matches `grok`.
+- **Child/subagent exemption (`exempt_child_subagents`)**: defaults to `true`, exempting explicit subagent metadata and direct child processes descended from a known parent agent pane.
 - **Safe auto-stop enforcement**: hooks Herdr's `pane.agent_detected` and `pane.agent_status_changed` events and uses `herdr pane process-info` to terminate only the newly launched foreground agent process group, never your login shell or already-running agents.
 - **Restart safe**: seeds restored sessions on `startup` so Herdr restarts or lowering your limit never kill already-open agents.
-- **Interactive popup manager**: adjust your cap (`+`/`-`, `1-9`, `0`), pause or resume (`Space`), toggle between counting **all open agents** vs **working/blocked only** (`m`), toggle **auto-stop** vs **warn only** (`e`), and press `Enter` on any active agent to jump straight to it and wrap it up.
+- **Interactive popup manager**: adjust your cap (`+`/`-`, `1-9`, `0`), pause or resume (`Space`), toggle between counting **all open agents** vs **working/blocked only** (`m`), toggle **auto-stop** vs **warn only** (`e`), toggle subagent exemption (`c`), inspect elapsed time in the current state (`45s`, `4m`, `1h12m`, `2d3h`), view `[sub]` markers, and press `Enter` on any active agent to jump straight to it and wrap it up.
+- **Read-only CLI status**: run `python3 bin/agent_limit.py status` or `python3 bin/agent_limit.py status --json` for automation and scripting.
 - **Tab bar badge**: writes a live one-line status file (`Agents 2/3`, `Agents 3/3 FULL`, or `Agents OFF`) for Herdr's `tab_bar_right`.
 
 ## Requirements
@@ -72,6 +75,7 @@ Open the popup with `prefix+shift+l` (default `Ctrl+B` then `Shift+L`) or via Qu
 | `Space` or `t` | Pause or resume enforcement |
 | `m` | Toggle count mode: `open` (all open agents) vs `active` (working/blocked only) |
 | `e` | Toggle enforcement mode: `stop` (auto-stop) vs `warn` (notification only) |
+| `c` | Toggle child subagent exemption (`exempt` vs `counted`) |
 | `Up` / `Down` or `k` / `j` | Select a running agent |
 | `Enter` | Focus the selected agent and close the popup |
 | `r` | Refresh live agent list |
@@ -87,6 +91,12 @@ Invoke from Herdr Quick Actions, keybindings, or the CLI:
 - `herdr plugin action invoke decrease --plugin lumara.agent-limit`: lower limit by 1
 - `herdr plugin action invoke status --plugin lumara.agent-limit`: show a notification with current usage
 
+CLI helpers (from the plugin directory):
+
+- `python3 bin/agent_limit.py status`: print read-only status summary and agent table
+- `python3 bin/agent_limit.py status --json`: print structured JSON status output
+- `python3 bin/agent_limit.py set --per-agent agy=2 --per-agent grok=1`: configure per-agent caps (pass `0` to remove)
+
 ## Configuration
 
 Stored in Herdr's plugin config directory (`herdr plugin config-dir lumara.agent-limit`), typically `~/.config/herdr/plugins/config/lumara.agent-limit/config.json`:
@@ -99,7 +109,9 @@ Stored in Herdr's plugin config directory (`herdr plugin config-dir lumara.agent
   "enforce_mode": "stop",
   "notify": true,
   "show_pane_notice": true,
-  "exempt_agents": []
+  "exempt_agents": [],
+  "exempt_child_subagents": true,
+  "per_agent_max": {}
 }
 ```
 
@@ -111,7 +123,22 @@ Stored in Herdr's plugin config directory (`herdr plugin config-dir lumara.agent
 | `enforce_mode` | `"stop"` | `"stop"` terminates newly launched over-limit agents (or interrupts turns in `active` mode); `"warn"` notifies only |
 | `notify` | `true` | Send Herdr notifications when blocking or warning |
 | `show_pane_notice` | `true` | Write an inline notice directly to the blocked pane TTY |
-| `exempt_agents` | `[]` | List of agent kind names (lowercase, e.g. `["hermes"]`) excluded from counting and blocking |
+| `exempt_agents` | `[]` | List of agent kind names (aliases normalized, e.g. `["hermes"]` or `["antigravity-cli"]`) excluded from counting and blocking |
+| `exempt_child_subagents` | `true` | Exempt subagents detected via explicit metadata (`parent_pane_id`, `is_subagent`, `subagent`, `parent_session_id`) or direct PID ancestry from a known agent pane |
+| `per_agent_max` | `{}` | Optional map of agent kind to max count (e.g. `{"agy": 2, "grok": 1}`); `0` means unlimited for that agent. Enforced even when `max_agents` is `0` |
+
+### Agent Normalization
+
+Aliases are normalized consistently across `exempt_agents`, `per_agent_max`, summaries, the popup UI, and `status --json` (which also keeps `raw_agent`):
+
+- `antigravity-cli`, `antigravity_cli`, `antigravity`, `agy` -> `agy` (`Antigravity`)
+- `grok-cli`, `grok` -> `grok` (`Grok`)
+- `claude-code`, `claude_code`, `claude` -> `claude` (`Claude`)
+- `codex-cli`, `codex` -> `codex` (`Codex`)
+
+### Subagent Detection Limitation
+
+PID-ancestry detection catches in-pane or direct-process-descendant subagents spawned from a known agent PID. Sibling panes launched by Herdr's server share the Herdr server or OS init process as their parent rather than the orchestrator's PID, so PID ancestry does not identify sibling panes unless Herdr emits explicit parent pane or subagent metadata.
 
 ## Development and Testing
 

@@ -12,16 +12,19 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from agent_limit.agents import normalize_agent_id  # noqa: E402
 from agent_limit.config import (  # noqa: E402
     LimitConfig,
     format_badge,
     load_config,
+    load_state,
     save_config,
     state_lock,
     tabbar_path,
     write_tabbar_badge,
 )
 from agent_limit.enforcer import (  # noqa: E402
+    build_status_payload,
     count_matching_agents,
     format_agent_summary,
     handle_event,
@@ -30,6 +33,22 @@ from agent_limit.enforcer import (  # noqa: E402
 )
 from agent_limit.herdr_cli import HerdrClient, HerdrError  # noqa: E402
 from agent_limit.tui import run_tui  # noqa: E402
+
+
+def _parse_per_agent_spec(raw: str) -> tuple[str, int]:
+    if "=" not in raw:
+        raise ValueError(f"invalid --per-agent value '{raw}', expected <agent>=<int>")
+    agent_part, val_part = raw.split("=", 1)
+    norm_agent = normalize_agent_id(agent_part)
+    if not norm_agent:
+        raise ValueError(f"invalid agent name in --per-agent '{raw}'")
+    try:
+        cap = int(val_part.strip())
+    except ValueError as exc:
+        raise ValueError(f"invalid integer cap in --per-agent '{raw}'") from exc
+    if cap < 0:
+        raise ValueError(f"per-agent cap must be >= 0 in '{raw}'")
+    return norm_agent, cap
 
 
 def cmd_event(args: argparse.Namespace) -> int:
@@ -85,9 +104,18 @@ def cmd_adjust(args: argparse.Namespace) -> int:
 
 def cmd_set(args: argparse.Namespace) -> int:
     client = HerdrClient()
+    per_agent_updates: list[tuple[str, int]] = []
+    for spec in args.per_agent or []:
+        try:
+            per_agent_updates.append(_parse_per_agent_spec(spec))
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
     with state_lock():
         cfg = load_config()
         updates = dict(cfg.__dict__)
+        updates["per_agent_max"] = dict(cfg.per_agent_max)
         if args.max_agents is not None:
             updates["max_agents"] = max(0, args.max_agents)
         if args.count_mode is not None:
@@ -96,17 +124,61 @@ def cmd_set(args: argparse.Namespace) -> int:
             updates["enforce_mode"] = args.enforce_mode
         if args.enabled is not None:
             updates["enabled"] = args.enabled == "on"
+        for norm_agent, cap in per_agent_updates:
+            if cap == 0:
+                updates["per_agent_max"].pop(norm_agent, None)
+            else:
+                updates["per_agent_max"][norm_agent] = cap
         cfg = save_config(LimitConfig(**updates))
         badge, _ = refresh_badge(client, cfg)
     print(json.dumps({"config": cfg.__dict__, "badge": badge}, indent=2))
     return 0
 
 
+def cmd_status(args: argparse.Namespace) -> int:
+    client = HerdrClient()
+    cfg = load_config()
+    state = load_state()
+    try:
+        payload = build_status_payload(client, cfg=cfg, state=state)
+    except HerdrError as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}))
+        else:
+            print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    limit_str = "unlimited" if payload["max_agents"] <= 0 else str(payload["max_agents"])
+    caps_str = ", ".join(f"{k}={v}" for k, v in sorted(payload["per_agent_max"].items())) or "none"
+    print(
+        f"{payload['badge']} | mode={payload['count_mode']}/{payload['enforce_mode']} "
+        f"| max={limit_str} | per_agent={caps_str} "
+        f"| subagents={'exempt' if payload['exempt_child_subagents'] else 'counted'}"
+    )
+    agents = payload["agents"]
+    if not agents:
+        print("No agents currently running.")
+        return 0
+    for row in agents:
+        mark = "*" if row["counted"] else " "
+        tag = " [sub]" if row["is_child"] else (" [exempt]" if row["exempt_reason"] else "")
+        print(
+            f"{mark} [{row['status']:<7} {row['elapsed_label']:>5}] "
+            f"{row['label']:<11} {row['workspace']:<12} {row['pane_id']:<7}{tag} {row['cwd']}"
+        )
+    return 0
+
+
 def cmd_notify_status(_args: argparse.Namespace) -> int:
     client = HerdrClient()
     cfg = load_config()
+    state = load_state()
     badge, agents = refresh_badge(client, cfg)
-    counted = count_matching_agents(agents, cfg)
+    counted = count_matching_agents(agents, cfg, state)
     workspaces = client.list_workspaces()
     if counted:
         summary = format_agent_summary(counted, workspaces, limit=6)
@@ -128,10 +200,11 @@ def cmd_badge(args: argparse.Namespace) -> int:
                 print(text)
                 return 0
     cfg = load_config()
+    state = load_state()
     client = HerdrClient()
     try:
         agents = client.list_agents()
-        counted = len(count_matching_agents(agents, cfg))
+        counted = len(count_matching_agents(agents, cfg, state))
         print(write_tabbar_badge(cfg, counted))
     except HerdrError:
         print(format_badge(cfg, 0))
@@ -165,7 +238,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_set.add_argument("--count-mode", choices=["open", "active"])
     p_set.add_argument("--enforce-mode", choices=["stop", "warn"])
     p_set.add_argument("--enabled", choices=["on", "off"])
+    p_set.add_argument(
+        "--per-agent",
+        action="append",
+        metavar="AGENT=INT",
+        help="Set per-agent cap (repeatable; 0 removes/sets unlimited)",
+    )
     p_set.set_defaults(func=cmd_set)
+
+    p_status = sub.add_parser("status", help="Show read-only agent limit status")
+    p_status.add_argument("--json", action="store_true", help="Output structured JSON")
+    p_status.set_defaults(func=cmd_status)
 
     p_st = sub.add_parser("notify-status", help="Show status notification")
     p_st.set_defaults(func=cmd_notify_status)
