@@ -2,7 +2,7 @@
 
 id = "lumara.agent-limit"
 name = "Agent Limit"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.9.0"
 description = "Cap how many AI coding agents can run concurrently in Herdr"
 platforms = ["macos", "linux"]
@@ -41,7 +41,7 @@ id = "manager"
 title = "Agent Limit"
 description = "Configure max concurrent agents and jump to running agents"
 placement = "popup"
-width = 70
+width = 84
 height = 22
 platforms = ["macos", "linux"]
 command = ["python3", "bin/agent_limit.py", "tui"]

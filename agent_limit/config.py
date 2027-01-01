@@ -10,9 +10,26 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from . import PLUGIN_ID
+from .agents import normalize_agent_id
 
 VALID_COUNT_MODES = ("open", "active")
 VALID_ENFORCE_MODES = ("stop", "warn")
+
+
+def _normalize_per_agent_max(raw: Any) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, int] = {}
+    for key, val in raw.items():
+        norm_key = normalize_agent_id(str(key))
+        if not norm_key:
+            continue
+        try:
+            cap = max(0, int(val))
+        except (TypeError, ValueError):
+            continue
+        result[norm_key] = cap
+    return result
 
 
 @dataclass
@@ -24,6 +41,8 @@ class LimitConfig:
     notify: bool = True
     show_pane_notice: bool = True
     exempt_agents: list[str] = field(default_factory=list)
+    exempt_child_subagents: bool = True
+    per_agent_max: dict[str, int] = field(default_factory=dict)
 
     def normalized(self) -> LimitConfig:
         count_mode = self.count_mode if self.count_mode in VALID_COUNT_MODES else "open"
@@ -31,7 +50,14 @@ class LimitConfig:
             self.enforce_mode if self.enforce_mode in VALID_ENFORCE_MODES else "stop"
         )
         max_agents = max(0, int(self.max_agents))
-        exempt = [str(a).strip().lower() for a in (self.exempt_agents or []) if str(a).strip()]
+        exempt: list[str] = []
+        seen: set[str] = set()
+        for a in self.exempt_agents or []:
+            norm_a = normalize_agent_id(str(a))
+            if norm_a and norm_a not in seen:
+                seen.add(norm_a)
+                exempt.append(norm_a)
+        per_agent = _normalize_per_agent_max(self.per_agent_max)
         return LimitConfig(
             enabled=bool(self.enabled),
             max_agents=max_agents,
@@ -40,6 +66,8 @@ class LimitConfig:
             notify=bool(self.notify),
             show_pane_notice=bool(self.show_pane_notice),
             exempt_agents=exempt,
+            exempt_child_subagents=bool(self.exempt_child_subagents),
+            per_agent_max=per_agent,
         )
 
 
@@ -106,12 +134,13 @@ def state_lock() -> Iterator[None]:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
-def load_config() -> LimitConfig:
+def load_config(persist_default: bool = True) -> LimitConfig:
     path = config_path()
     if not path.exists():
         cfg = LimitConfig()
-        with contextlib.suppress(OSError):
-            save_config(cfg)
+        if persist_default:
+            with contextlib.suppress(OSError):
+                save_config(cfg)
         return cfg
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -125,6 +154,8 @@ def load_config() -> LimitConfig:
             notify=raw.get("notify", True),
             show_pane_notice=raw.get("show_pane_notice", True),
             exempt_agents=raw.get("exempt_agents", []),
+            exempt_child_subagents=raw.get("exempt_child_subagents", True),
+            per_agent_max=raw.get("per_agent_max", {}),
         ).normalized()
     except (OSError, ValueError, TypeError):
         return LimitConfig()

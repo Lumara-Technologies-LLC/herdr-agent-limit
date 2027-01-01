@@ -6,13 +6,22 @@ import os
 import time
 from typing import Any
 
+from .agents import agent_label
 from .config import (
     LimitConfig,
     load_config,
+    load_state,
     save_config,
     write_tabbar_badge,
 )
-from .enforcer import agent_kind, count_matching_agents, matches_count_mode
+from .enforcer import (
+    _parse_since_ts,
+    agent_raw_kind,
+    count_matching_agents,
+    format_elapsed,
+    is_pane_child,
+    matches_count_mode,
+)
 from .herdr_cli import HerdrClient, HerdrError
 
 
@@ -34,6 +43,11 @@ def _short_cwd(path: str | None, max_len: int = 24) -> str:
     if len(path) <= max_len:
         return path
     return "..." + path[-(max_len - 3) :]
+
+
+def _format_per_agent_caps(cfg: LimitConfig) -> str:
+    items = [f"{agent_label(k)}={v}" for k, v in sorted(cfg.per_agent_max.items()) if int(v) > 0]
+    return ", ".join(items) if items else "none"
 
 
 def _init_colors() -> None:
@@ -71,6 +85,7 @@ def run_tui(client: HerdrClient | None = None) -> int:
         _init_colors()
 
         cfg = load_config()
+        state: dict[str, Any] = load_state()
         agents: list[dict[str, Any]] = []
         workspaces: dict[str, str] = {}
         selected = 0
@@ -78,25 +93,25 @@ def run_tui(client: HerdrClient | None = None) -> int:
         message_ts = 0.0
 
         def reload_live() -> None:
-            nonlocal agents, workspaces, selected
+            nonlocal agents, workspaces, selected, state, message, message_ts
+            state = load_state()
             try:
                 agents = client.list_agents()
                 workspaces = client.list_workspaces()
             except HerdrError as exc:
-                nonlocal message, message_ts
                 message = f"Herdr error: {exc}"
                 message_ts = time.monotonic()
             if agents:
                 selected = max(0, min(selected, len(agents) - 1))
             else:
                 selected = 0
-            counted = len(count_matching_agents(agents, cfg))
+            counted = len(count_matching_agents(agents, cfg, state))
             write_tabbar_badge(cfg, counted)
 
         def persist(msg: str) -> None:
             nonlocal cfg, message, message_ts
             cfg = save_config(cfg)
-            counted = len(count_matching_agents(agents, cfg))
+            counted = len(count_matching_agents(agents, cfg, state))
             write_tabbar_badge(cfg, counted)
             message = msg
             message_ts = time.monotonic()
@@ -106,7 +121,9 @@ def run_tui(client: HerdrClient | None = None) -> int:
         while True:
             stdscr.erase()
             h, w = stdscr.getmaxyx()
-            counted_agents = count_matching_agents(agents, cfg)
+            now = time.time()
+            known_panes = state.get("known_panes", {}) if isinstance(state, dict) else {}
+            counted_agents = count_matching_agents(agents, cfg, state)
             counted = len(counted_agents)
 
             # Header
@@ -134,13 +151,16 @@ def run_tui(client: HerdrClient | None = None) -> int:
             # Settings summary
             count_desc = "All open agents (must exit to free slot)" if cfg.count_mode == "open" else "Working/blocked only"
             enforce_desc = "Auto-stop new over-limit agents" if cfg.enforce_mode == "stop" else "Warn only (toast)"
+            sub_desc = "exempt" if cfg.exempt_child_subagents else "counted"
+            caps_desc = _format_per_agent_caps(cfg)
             _safe_addstr(stdscr, 4, 2, f"Count mode  [m]: {count_desc}", curses.color_pair(6))
             _safe_addstr(stdscr, 5, 2, f"Enforcement [e]: {enforce_desc}", curses.color_pair(6))
-            _safe_addstr(stdscr, 6, 2, "-" * max(10, w - 4), curses.A_DIM)
+            _safe_addstr(stdscr, 6, 2, f"Subagents   [c]: {sub_desc}  |  Per-agent caps: {caps_desc}", curses.color_pair(6))
+            _safe_addstr(stdscr, 7, 2, "-" * max(10, w - 4), curses.A_DIM)
 
             # Active agents table
-            _safe_addstr(stdscr, 7, 2, f"Open Agents ({len(agents)} total, {counted} counted):", curses.A_BOLD)
-            list_top = 8
+            _safe_addstr(stdscr, 8, 2, f"Open Agents ({len(agents)} total, {counted} counted):", curses.A_BOLD)
+            list_top = 9
             list_bottom = max(list_top + 1, h - 5)
             visible_rows = max(1, list_bottom - list_top)
 
@@ -153,16 +173,27 @@ def run_tui(client: HerdrClient | None = None) -> int:
                 for idx in range(scroll_offset, min(len(agents), scroll_offset + visible_rows)):
                     row_y = list_top + (idx - scroll_offset)
                     a = agents[idx]
-                    kind = agent_kind(a)
+                    label = agent_label(agent_raw_kind(a))[:11]
                     st = str(a.get("agent_status") or "unknown").lower()
                     glyph = STATUS_GLYPHS.get(st, "?")
                     ws_id = str(a.get("workspace_id") or "")
-                    ws_label = workspaces.get(ws_id, ws_id)
+                    ws_label = workspaces.get(ws_id, ws_id)[:12]
                     pane_id = str(a.get("pane_id") or "")
-                    cwd = _short_cwd(a.get("foreground_cwd") or a.get("cwd"), max_len=20)
-                    in_cap = matches_count_mode(a, cfg)
+                    known = known_panes.get(pane_id) if isinstance(known_panes.get(pane_id), dict) else {}
+                    raw_since = known.get("status_since")
+                    if raw_since is None:
+                        raw_since = a.get("since")
+                    elapsed = format_elapsed(now - _parse_since_ts(raw_since, now))
+                    is_child, _ = is_pane_child(a, state)
+                    sub_badge = "[sub] " if is_child else ""
+                    cwd_budget = max(8, w - 65 - len(sub_badge))
+                    cwd = _short_cwd(a.get("foreground_cwd") or a.get("cwd"), max_len=cwd_budget)
+                    in_cap = matches_count_mode(a, cfg, state)
                     mark = "*" if in_cap else " "
-                    line = f"{mark} [{glyph} {st:<7}] {kind:<9} {ws_label:<14} {pane_id:<7} {cwd}"
+                    line = (
+                        f"{mark} [{glyph} {st:<7} {elapsed:>5}] {label:<11} "
+                        f"{ws_label:<12} {pane_id:<7} {sub_badge}{cwd}"
+                    )
                     if idx == selected:
                         _safe_addstr(stdscr, row_y, 2, f"> {line}", curses.A_REVERSE | curses.color_pair(5))
                     else:
@@ -187,7 +218,7 @@ def run_tui(client: HerdrClient | None = None) -> int:
                 stdscr,
                 h - 2,
                 2,
-                "[m] Count mode  [e] Enforce  [Enter] Jump to agent  [r] Refresh  [q] Close",
+                "[m] Count  [e] Enforce  [c] Subagents  [Enter] Jump  [r] Refresh  [q] Close",
                 curses.A_DIM,
             )
 
@@ -228,6 +259,10 @@ def run_tui(client: HerdrClient | None = None) -> int:
                 nxt = "warn" if cfg.enforce_mode == "stop" else "stop"
                 cfg = LimitConfig(**{**cfg.__dict__, "enforce_mode": nxt})
                 persist(f"Enforcement: {'auto-stop' if nxt == 'stop' else 'warn only'}")
+            elif key in (ord("c"), ord("C")):
+                nxt_sub = not cfg.exempt_child_subagents
+                cfg = LimitConfig(**{**cfg.__dict__, "exempt_child_subagents": nxt_sub})
+                persist(f"Subagents: {'exempt' if nxt_sub else 'counted'}")
             elif key in (curses.KEY_UP, ord("k")):
                 if agents:
                     selected = max(0, selected - 1)
